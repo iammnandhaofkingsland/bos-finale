@@ -1,0 +1,115 @@
+diff --git a/backend/app/agents/nodes.py b/backend/app/agents/nodes.py
+index 1168d1c..5fe2584 100644
+--- a/backend/app/agents/nodes.py
++++ b/backend/app/agents/nodes.py
+@@ -1062,8 +1062,8 @@ LAST_MONTH = re.compile(r"(?i)\b(?:last|previous|pichle|pichhle|pichla|pichhla)\
+                         r"मागच्या\s*महिन्या|गेल्या\s*महिन्या|গত\s*মাস")
+ 
+ 
+-ONE = {"en": [("Order 1 items", "Order 1 item"), ("1 active sites", "1 active site"), ("about 1 days", "about 1 day")],
+-       "hi": [("1 चीज़ें मंगवानी हैं", "1 चीज़ मंगवानी है"), ("1 साइट चालू हैं", "1 साइट चालू है")]}
++ONE = {"en": [("Order 1 items", "Order 1 item"), ("1 active sites", "1 active site"), ("about 1 days", "about 1 day"), ("send to 1 sites", "send to 1 site")],
++       "hi": [("1 चीज़ें मंगवानी हैं", "1 चीज़ मंगवानी है"), ("1 साइट चालू हैं", "1 साइट चालू है"), ("1 साइटों पर", "1 साइट पर")]}
+ 
+ 
+ def _one(lang: str, text: str) -> str:
+@@ -1113,6 +1113,25 @@ async def analytics_node(state: BOSState, config: RunnableConfig) -> dict:
+                                h["sales"]["value"], "neutral", "chart", {"open": "report", "month": rep["month"]}))
+             details.append(f"monthly report {rep['month']}: {len(rep['insights'])} insights")
+             continue
++        if m == "dispatch_plan":
++            from app.projects.service import overview
++            ov = await overview(session, ctx.business)
++            stops = []
++            for s in ov["projects"]:
++                if s["status"] != "active":
++                    continue
++                need = [ln for ln in s["lines"] if ln["top_up"] and ln["days_left"] is not None and ln["days_left"] < 3]
++                if need:
++                    stops.append(f"{s['name']}: " + ", ".join(f"{_qty_only(ln['top_up'], ln['unit'], lang)} {_say_name(ln['item'])}"
++                                                            for ln in need))
++            if stops:
++                replies.append(("dispatch_plan", {"n": len(stops), "stops": "; ".join(stops)}))
++                cards.append(_card("answer", lang, "site", "Projects Agent", f"{len(stops)} sites", None, "warning", "local_shipping",
++                                   {"open": "ind"}))
++            else:
++                replies.append(("dispatch_none", {}))
++            details.append(f"dispatch plan: {len(stops)} sites")
++            continue
+         if m == "reorder_list":
+             from app.report.purchase import purchase_list
+             pl = await purchase_list(session, ctx.business, lang)
+diff --git a/backend/app/nlu/rules.py b/backend/app/nlu/rules.py
+index 30cc749..2dbbdb7 100644
+--- a/backend/app/nlu/rules.py
++++ b/backend/app/nlu/rules.py
+@@ -75,6 +75,8 @@ HELP_WORDS = {"help", "madad", "मदद", "sahayata", "सहायता", "w
+ ERASE_WORDS = {"delete all", "delete everything", "erase all", "erase everything", "clear all", "reset all", "reset everything",
+                "wipe", "sab delete", "sab mita", "sab hata", "सब मिटा", "सब डिलीट", "sara data"}
+ METRICS = [
++    ("dispatch_plan", ["kal kya bhejna", "kya bhejna hai", "kya bhejna", "dispatch plan", "kal ka dispatch", "what to send",
++                       "what should i send", "कल क्या भेजना", "क्या भेजना है"]),
+     ("reorder_list", ["kya mangwana", "kya mangana", "kya mangwau", "kya mangau", "kya mangwaun", "what should i order", "what to order",
+                       "what should i buy", "what to buy", "purchase list", "order list", "shopping list", "kharidi list",
+                       "मंगवाना", "मँगवाना", "मंगाना", "मंगवाऊं", "ತರಿಸಬೇಕು", "வாங்க வேண்டும்", "తెప్పించాలి", "വാങ്ങണം",
+diff --git a/backend/app/nlu/schema.py b/backend/app/nlu/schema.py
+index 1fb0719..c771c5f 100644
+--- a/backend/app/nlu/schema.py
++++ b/backend/app/nlu/schema.py
+@@ -15,7 +15,7 @@ SITE_DIRECTIONS = ("send", "use", "return", "plan", "progress", "labour", "statu
+ PaymentMode = Literal["cash", "upi", "credit", "bank"]
+ QUERY_METRICS = ["sales_today", "profit_today", "outstanding", "party_balance", "low_stock", "stock_level",
+                  "cash_today", "orders_pending", "production_status", "fleet_status", "top_items", "expenses_today", "expiring",
+-                 "monthly_report", "reorder_list", "help", "erase_all"]
++                 "monthly_report", "reorder_list", "help", "erase_all", "dispatch_plan"]
+ 
+ 
+ class ParsedItem(BaseModel):
+diff --git a/backend/app/projects/replies.py b/backend/app/projects/replies.py
+index 72b19dc..0fdaa98 100644
+--- a/backend/app/projects/replies.py
++++ b/backend/app/projects/replies.py
+@@ -296,6 +296,18 @@ CLIENT_REPLY = {
+ }
+ 
+ 
++DISPATCH = {
++    "en": {"dispatch_plan": "Tomorrow, send to {n} sites. {stops}.", "dispatch_none": "No site runs short in the next three days."},
++    "hi": {"dispatch_plan": "कल {n} साइटों पर भेजना है। {stops}।", "dispatch_none": "अगले तीन दिन किसी साइट पर माल कम नहीं पड़ेगा।"},
++    "kn": {"dispatch_plan": "ನಾಳೆ {n} ಸೈಟ್‌ಗಳಿಗೆ ಕಳುಹಿಸಬೇಕು. {stops}.", "dispatch_none": "ಮುಂದಿನ ಮೂರು ದಿನ ಯಾವ ಸೈಟ್‌ನಲ್ಲೂ ಸಾಮಾನು ಕಡಿಮೆಯಾಗುವುದಿಲ್ಲ."},
++    "ta": {"dispatch_plan": "நாளை {n} சைட்டுகளுக்கு அனுப்ப வேண்டும். {stops}.", "dispatch_none": "அடுத்த மூன்று நாட்களில் எந்த சைட்டிலும் பொருள் குறையாது."},
++    "te": {"dispatch_plan": "రేపు {n} సైట్లకు పంపాలి. {stops}.", "dispatch_none": "వచ్చే మూడు రోజుల్లో ఏ సైట్‌లోనూ సరుకు తగ్గదు."},
++    "ml": {"dispatch_plan": "നാളെ {n} സൈറ്റുകളിലേക്ക് അയക്കണം. {stops}.", "dispatch_none": "അടുത്ത മൂന്ന് ദിവസം ഒരു സൈറ്റിലും സാധനം കുറയില്ല."},
++    "mr": {"dispatch_plan": "उद्या {n} साइट्सवर पाठवायचे आहे. {stops}.", "dispatch_none": "पुढचे तीन दिवस कोणत्याही साइटवर माल कमी पडणार नाही."},
++    "bn": {"dispatch_plan": "কাল {n}টি সাইটে পাঠাতে হবে। {stops}।", "dispatch_none": "আগামী তিন দিন কোনো সাইটে মাল কম পড়বে না।"},
++}
++
++
+ def install() -> None:
+     """Merge these into the main tables, so `t(lang, key)` finds them like any other reply."""
+     from app.i18n import replies as main
+@@ -305,6 +317,8 @@ def install() -> None:
+         main.R.setdefault(lang, {}).update(table)
+     for lang, table in CLIENT_REPLY.items():
+         main.R.setdefault(lang, {}).update(table)
++    for lang, table in DISPATCH.items():
++        main.R.setdefault(lang, {}).update(table)
+     for lang, table in CARD.items():
+         main.CARD_TITLE.setdefault(lang, {}).update(table)
+     for lang, line in OVERVIEW.items():
+diff --git a/backend/tests/test_offscript.py b/backend/tests/test_offscript.py
+index 94755de..3e20d25 100644
+--- a/backend/tests/test_offscript.py
++++ b/backend/tests/test_offscript.py
+@@ -131,3 +131,11 @@ async def test_a_client_update_ready_for_whatsapp(client):
+     assert "wa.me" in card["meta"]["whatsapp"] and "45%" in card["subtitle"], card
+     a = parse_site("send Whitefield update to the client", SITES, CAT).actions[0]
+     assert (a.direction, a.status) == ("status", "share")
++
++
++async def test_tomorrows_dispatch_plan(client):
++    tok = (await login(client, "9999912009"))["access_token"]
++    h = await business(client, tok, "builder", "Dispatch Builders")          # the demo story: Whitefield short of cement
++    r = await say(client, h, "kal kya bhejna hai")
++    assert r["status"] == "answered" and "Whitefield Villa" in r["reply"]["text"], r
++    assert rules.parse("what should I send tomorrow", "en", "builder", {}).actions[0].metric == "dispatch_plan"

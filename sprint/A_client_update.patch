@@ -1,0 +1,150 @@
+diff --git a/backend/app/agents/nodes.py b/backend/app/agents/nodes.py
+index fff1b5b..1168d1c 100644
+--- a/backend/app/agents/nodes.py
++++ b/backend/app/agents/nodes.py
+@@ -1013,6 +1013,19 @@ async def _site_answer(session, ctx, p: dict, lang: str) -> tuple[list, list, st
+     if p.get("project") and p["project"].get("id"):
+         proj = await session.get(Project, uuid.UUID(p["project"]["id"]))
+         snap = await projects_svc.snapshot(session, ctx.business, proj)
++        if p.get("share"):
++            from app.models import Party
++            from app.projects.replies import CLIENT_MSG
++            from app.services.kpis import whatsapp_link
++            client = await session.get(Party, proj.client_id) if proj.client_id else None
++            stage = f", {stage_label(lang, snap['stage'])}" if snap.get("stage") else ""
++            msg = CLIENT_MSG.get(lang, CLIENT_MSG["en"]).format(client=client.name if client else "", project=proj.name,
++                                                                 business=ctx.business.name, pct=snap["progress"], stage=stage)
++            link = whatsapp_link(client.phone if client else None, msg)
++            replies.append(("client_update" if link else "client_update_nophone", {"client": client.name if client else "", "project": proj.name}))
++            cards.append(_card("site", lang, "site_status", "Projects Agent", msg[:120], None, "neutral", "send",
++                               {"whatsapp": link, "wa_label": "send_now_w", "project_id": str(proj.id)} if link else {"project_id": str(proj.id)}))
++            return replies, cards, f"client update for {proj.name}"
+         subject = (p.get("subject") or "").lower()
+         line = next((ln for ln in snap["lines"] if subject and (subject in ln["item"].lower() or ln["item"].lower() in subject)), None)
+         if line:
+diff --git a/backend/app/agents/resolve.py b/backend/app/agents/resolve.py
+index 78fc8c4..2de29bd 100644
+--- a/backend/app/agents/resolve.py
++++ b/backend/app/agents/resolve.py
+@@ -382,6 +382,7 @@ async def _plan_site(session: AsyncSession, bid, a: ParsedAction, p: dict) -> No
+             p["missing"].append("amount")
+     elif a.direction == "status":
+         p["subject"] = a.subject
++        p["share"] = a.status == "share"
+     else:
+         for ln in p["lines"]:
+             ln["at_site"] = 0.0
+diff --git a/backend/app/projects/nlu.py b/backend/app/projects/nlu.py
+index 1d6b00d..88e5b13 100644
+--- a/backend/app/projects/nlu.py
++++ b/backend/app/projects/nlu.py
+@@ -40,6 +40,7 @@ STATUS = {"status", "hisaab", "hisab", "report", "update", "kitna", "kitni", "ki
+           "ಎಷ್ಟು", "ಉಳಿದಿದೆ", "எவ்வளவு", "மீதி", "ఎంత", "మిగిలింది", "എത്ര", "ബാക്കി", "किती", "কত", "বাকি",
+           "ಸ್ಥಿತಿ", "ಹೇಗಿದೆ", "நிலை", "நிலைமை", "எப்படி", "స్థితి", "ఎలా", "നില", "എങ്ങനെ", "स्थिती", "कसे", "অবস্থা", "কেমন",
+           "kaisa", "kaisi", "kaise", "कैसा", "कैसी", "haal", "हाल"}
++SHARE = {"update", "updates", "progress", "photo", "report", "अपडेट", "ಅಪ್ಡೇಟ್", "அப்டேட்", "అప్డేట్", "അപ്ഡേറ്റ്", "আপডেট"}
+ OVERVIEW_ONLY = {"all", "sab", "saare", "sare", "saari", "my", "mere", "meri", "mera", "our", "hamare", "the", "sabhi",
+                  "सब", "सारे", "सभी", "मेरे", "ಎಲ್ಲಾ", "எல்லா", "అన్ని", "എല്ലാ", "सगळ्या", "সব"}
+ DONE = {"complete", "completed", "done", "finished", "finish", "ho", "hogaya", "hua", "hui", "pura", "poora", "khatam",
+@@ -268,6 +269,8 @@ def parse_site(text: str, projects: list[dict], catalog: dict[str, str] | None =
+         kind = "send"
+     else:
+         kind = "status"
++    if kind == "status" and words & SHARE and words & (SEND | {"share", "client"}):
++        return _u(lang, norm, ParsedAction(type="site", direction="status", reference=ref, status="share", confidence=0.9))
+     if kind == "status":
+         money_words = rules.PAYMENT_WORDS | rules.SALE_VERBS | rules.PURCHASE_VERBS | rules.EXPENSE_WORDS
+         asked = bool(words & STATUS) or "?" in text or len([w for w in low if w not in said_tokens]) <= 2
+diff --git a/backend/app/projects/replies.py b/backend/app/projects/replies.py
+index 81d3e92..72b19dc 100644
+--- a/backend/app/projects/replies.py
++++ b/backend/app/projects/replies.py
+@@ -266,6 +266,36 @@ def stage_label(lang: str, stage: str | None) -> str:
+ SAFETY = {'en': {'help': 'I keep your books when you talk. Try: “{ex1}”, or “{ex2}”. Ask “{ex3}” any time. Say “undo” to take back the last entry.', 'nothing_pending': 'Nothing is waiting for a yes. Tell me what happened, like: “{example}”.', 'erase_all': "Your books stay safe: I don't wipe everything at once. To take back the last entry, say “undo”.", 'site_bad_pct': '{pct}% is more than the whole job. What percent is {project} at?'}, 'hi': {'help': 'मैं आपकी बात सुनकर हिसाब रखता हूँ। ऐसे बोलिए: “{ex1}”, या “{ex2}”। कभी भी पूछिए: “{ex3}”। आख़िरी एंट्री वापस लेने के लिए “undo” बोलिए।', 'nothing_pending': 'अभी किसी चीज़ पर हाँ का इंतज़ार नहीं है। बताइए क्या हुआ, जैसे: “{example}”।', 'erase_all': 'आपका हिसाब सुरक्षित है: मैं सब कुछ एक साथ नहीं मिटाता। आख़िरी एंट्री वापस लेने के लिए “undo” बोलिए।', 'site_bad_pct': '{pct}% तो पूरे काम से ज़्यादा है। {project} का काम कितने प्रतिशत हुआ?'}, 'kn': {'help': 'ನೀವು ಮಾತಾಡಿದರೆ ನಾನು ಲೆಕ್ಕ ಇಡುತ್ತೇನೆ. ಹೀಗೆ ಹೇಳಿ: “{ex1}”, ಅಥವಾ “{ex2}”. ಯಾವಾಗ ಬೇಕಾದರೂ ಕೇಳಿ: “{ex3}”. ಕೊನೆಯ ನಮೂದನ್ನು ಹಿಂಪಡೆಯಲು “undo” ಎನ್ನಿ.', 'nothing_pending': 'ಈಗ ಯಾವುದೂ ನಿಮ್ಮ ಒಪ್ಪಿಗೆಗಾಗಿ ಕಾಯುತ್ತಿಲ್ಲ. ಏನಾಯಿತು ಹೇಳಿ, ಉದಾಹರಣೆಗೆ: “{example}”.', 'erase_all': 'ನಿಮ್ಮ ಲೆಕ್ಕ ಸುರಕ್ಷಿತ: ನಾನು ಎಲ್ಲವನ್ನೂ ಒಮ್ಮೆಲೇ ಅಳಿಸುವುದಿಲ್ಲ. ಕೊನೆಯ ನಮೂದನ್ನು ಹಿಂಪಡೆಯಲು “undo” ಎನ್ನಿ.', 'site_bad_pct': '{pct}% ಇಡೀ ಕೆಲಸಕ್ಕಿಂತ ಹೆಚ್ಚು. {project} ಎಷ್ಟು ಶೇಕಡಾ ಮುಗಿದಿದೆ?'}, 'ta': {'help': 'நீங்கள் பேசினால் நான் கணக்கு வைக்கிறேன். இப்படிச் சொல்லுங்கள்: “{ex1}”, அல்லது “{ex2}”. எப்போது வேண்டுமானாலும் கேளுங்கள்: “{ex3}”. கடைசி பதிவைத் திரும்பப் பெற “undo” என்று சொல்லுங்கள்.', 'nothing_pending': 'இப்போது எதுவும் உங்கள் சம்மதத்திற்காகக் காத்திருக்கவில்லை. என்ன நடந்தது என்று சொல்லுங்கள், உதாரணமாக: “{example}”.', 'erase_all': 'உங்கள் கணக்கு பாதுகாப்பாக உள்ளது: நான் எல்லாவற்றையும் ஒரே நேரத்தில் அழிப்பதில்லை. கடைசி பதிவைத் திரும்பப் பெற “undo” என்று சொல்லுங்கள்.', 'site_bad_pct': '{pct}% முழு வேலையை விட அதிகம். {project} எத்தனை சதவீதம் முடிந்தது?'}, 'te': {'help': 'మీరు మాట్లాడితే నేను లెక్కలు రాస్తాను. ఇలా చెప్పండి: “{ex1}”, లేదా “{ex2}”. ఎప్పుడైనా అడగండి: “{ex3}”. చివరి ఎంట్రీని వెనక్కి తీసుకోవడానికి “undo” అనండి.', 'nothing_pending': 'ఇప్పుడు ఏదీ మీ అంగీకారం కోసం ఎదురుచూడటం లేదు. ఏం జరిగిందో చెప్పండి, ఉదాహరణకు: “{example}”.', 'erase_all': 'మీ లెక్కలు సురక్షితం: నేను అన్నీ ఒకేసారి చెరిపేయను. చివరి ఎంట్రీని వెనక్కి తీసుకోవడానికి “undo” అనండి.', 'site_bad_pct': '{pct}% మొత్తం పని కంటే ఎక్కువ. {project} ఎంత శాతం పూర్తయింది?'}, 'ml': {'help': 'നിങ്ങൾ സംസാരിച്ചാൽ ഞാൻ കണക്ക് സൂക്ഷിക്കും. ഇങ്ങനെ പറയൂ: “{ex1}”, അല്ലെങ്കിൽ “{ex2}”. എപ്പോൾ വേണമെങ്കിലും ചോദിക്കൂ: “{ex3}”. അവസാന എൻട്രി തിരിച്ചെടുക്കാൻ “undo” എന്ന് പറയൂ.', 'nothing_pending': 'ഇപ്പോൾ ഒന്നും നിങ്ങളുടെ സമ്മതത്തിനായി കാത്തിരിക്കുന്നില്ല. എന്ത് സംഭവിച്ചു എന്ന് പറയൂ, ഉദാഹരണം: “{example}”.', 'erase_all': 'നിങ്ങളുടെ കണക്ക് സുരക്ഷിതമാണ്: ഞാൻ എല്ലാം ഒറ്റയടിക്ക് മായ്ക്കില്ല. അവസാന എൻട്രി തിരിച്ചെടുക്കാൻ “undo” എന്ന് പറയൂ.', 'site_bad_pct': '{pct}% മുഴുവൻ ജോലിയേക്കാൾ കൂടുതലാണ്. {project} എത്ര ശതമാനം കഴിഞ്ഞു?'}, 'mr': {'help': 'तुम्ही बोललात की मी हिशोब ठेवतो. असे बोला: “{ex1}”, किंवा “{ex2}”. कधीही विचारा: “{ex3}”. शेवटची नोंद मागे घेण्यासाठी “undo” म्हणा.', 'nothing_pending': 'आत्ता कोणतीही गोष्ट तुमच्या होकाराची वाट पाहत नाही. काय झाले ते सांगा, उदा.: “{example}”.', 'erase_all': 'तुमचा हिशोब सुरक्षित आहे: मी सगळे एकदम पुसत नाही. शेवटची नोंद मागे घेण्यासाठी “undo” म्हणा.', 'site_bad_pct': '{pct}% हे संपूर्ण कामापेक्षा जास्त आहे. {project} किती टक्के पूर्ण झाले?'}, 'bn': {'help': 'আপনি কথা বললে আমি হিসাব রাখি। এভাবে বলুন: “{ex1}”, অথবা “{ex2}”। যখন খুশি জিজ্ঞেস করুন: “{ex3}”। শেষ এন্ট্রি ফেরাতে “undo” বলুন।', 'nothing_pending': 'এখন কিছুই আপনার হ্যাঁ-এর অপেক্ষায় নেই। কী হয়েছে বলুন, যেমন: “{example}”।', 'erase_all': 'আপনার হিসাব নিরাপদ: আমি সব একসাথে মুছি না। শেষ এন্ট্রি ফেরাতে “undo” বলুন।', 'site_bad_pct': '{pct}% তো পুরো কাজের চেয়ে বেশি। {project} কত শতাংশ হয়েছে?'}}
+ 
+ 
++CLIENT_MSG = {
++    "en": "Namaste {client}, an update on {project} from {business}: the work is {pct}% complete{stage}. We will keep you posted. Thank you!",
++    "hi": "नमस्ते {client} जी, {business} की ओर से {project} का अपडेट: काम {pct}% पूरा हो गया है{stage}। आगे की जानकारी देते रहेंगे। धन्यवाद!",
++    "kn": "ನಮಸ್ಕಾರ {client}, {business} ಕಡೆಯಿಂದ {project} ಅಪ್ಡೇಟ್: ಕೆಲಸ {pct}% ಮುಗಿದಿದೆ{stage}. ಮುಂದೆಯೂ ತಿಳಿಸುತ್ತೇವೆ. ಧನ್ಯವಾದಗಳು!",
++    "ta": "வணக்கம் {client}, {business} சார்பில் {project} அப்டேட்: வேலை {pct}% முடிந்துள்ளது{stage}. தொடர்ந்து தெரிவிப்போம். நன்றி!",
++    "te": "నమస్తే {client}, {business} నుండి {project} అప్డేట్: పని {pct}% పూర్తయింది{stage}. ఇకపైనా తెలియజేస్తాం. ధన్యవాదాలు!",
++    "ml": "നമസ്കാരം {client}, {business}-ൽ നിന്ന് {project} അപ്ഡേറ്റ്: ജോലി {pct}% കഴിഞ്ഞു{stage}. തുടർന്നും അറിയിക്കാം. നന്ദി!",
++    "mr": "नमस्कार {client}, {business} कडून {project} चे अपडेट: काम {pct}% पूर्ण झाले आहे{stage}. पुढेही कळवत राहू. धन्यवाद!",
++    "bn": "নমস্কার {client}, {business} থেকে {project}-এর আপডেট: কাজ {pct}% সম্পূর্ণ{stage}। পরেও জানাব। ধন্যবাদ!",
++}
++CLIENT_REPLY = {
++    "en": {"client_update": "The update for {client} on {project} is ready. Tap Send now to share it on WhatsApp.",
++           "client_update_nophone": "{project} has no client phone number saved, so I can't prepare the WhatsApp message."},
++    "hi": {"client_update": "{client} के लिए {project} का अपडेट तैयार है। WhatsApp पर भेजने के लिए अभी भेजें दबाइए।",
++           "client_update_nophone": "{project} के ग्राहक का फ़ोन नंबर सेव नहीं है, इसलिए WhatsApp संदेश नहीं बना सकता।"},
++    "kn": {"client_update": "{client} ಅವರಿಗೆ {project} ಅಪ್ಡೇಟ್ ಸಿದ್ಧ. WhatsApp ನಲ್ಲಿ ಕಳುಹಿಸಲು ಈಗ ಕಳುಹಿಸಿ ಒತ್ತಿ.",
++           "client_update_nophone": "{project} ಗ್ರಾಹಕರ ಫೋನ್ ಸಂಖ್ಯೆ ಉಳಿಸಿಲ್ಲ, ಹಾಗಾಗಿ WhatsApp ಸಂದೇಶ ಸಿದ್ಧಪಡಿಸಲಾಗದು."},
++    "ta": {"client_update": "{client}க்கு {project} அப்டேட் தயார். WhatsApp-ல் அனுப்ப இப்போது அனுப்பு அழுத்துங்கள்.",
++           "client_update_nophone": "{project} வாடிக்கையாளரின் தொலைபேசி எண் சேமிக்கப்படவில்லை, அதனால் WhatsApp செய்தி தயாரிக்க முடியவில்லை."},
++    "te": {"client_update": "{client} కోసం {project} అప్డేట్ సిద్ధం. WhatsApp లో పంపడానికి ఇప్పుడే పంపండి నొక్కండి.",
++           "client_update_nophone": "{project} కస్టమర్ ఫోన్ నంబర్ సేవ్ కాలేదు, కాబట్టి WhatsApp సందేశం సిద్ధం చేయలేను."},
++    "ml": {"client_update": "{client}-ന് {project} അപ്ഡേറ്റ് തയ്യാർ. WhatsApp-ൽ അയക്കാൻ ഇപ്പോൾ അയക്കൂ അമർത്തൂ.",
++           "client_update_nophone": "{project} ക്ലയന്റിന്റെ ഫോൺ നമ്പർ സേവ് ചെയ്തിട്ടില്ല, അതിനാൽ WhatsApp സന്ദേശം തയ്യാറാക്കാനാവില്ല."},
++    "mr": {"client_update": "{client} साठी {project} चे अपडेट तयार आहे. WhatsApp वर पाठवण्यासाठी आत्ता पाठवा दाबा.",
++           "client_update_nophone": "{project} च्या ग्राहकाचा फोन नंबर सेव्ह नाही, त्यामुळे WhatsApp संदेश तयार करता येत नाही."},
++    "bn": {"client_update": "{client}-এর জন্য {project}-এর আপডেট তৈরি। WhatsApp-এ পাঠাতে এখনই পাঠান চাপুন।",
++           "client_update_nophone": "{project}-এর ক্লায়েন্টের ফোন নম্বর সেভ নেই, তাই WhatsApp বার্তা তৈরি করা যাচ্ছে না।"},
++}
++
++
+ def install() -> None:
+     """Merge these into the main tables, so `t(lang, key)` finds them like any other reply."""
+     from app.i18n import replies as main
+@@ -273,6 +303,8 @@ def install() -> None:
+         main.R.setdefault(lang, {}).update(table)
+     for lang, table in SAFETY.items():
+         main.R.setdefault(lang, {}).update(table)
++    for lang, table in CLIENT_REPLY.items():
++        main.R.setdefault(lang, {}).update(table)
+     for lang, table in CARD.items():
+         main.CARD_TITLE.setdefault(lang, {}).update(table)
+     for lang, line in OVERVIEW.items():
+diff --git a/backend/app/web/app.js b/backend/app/web/app.js
+index c94727f..fce46c5 100644
+--- a/backend/app/web/app.js
++++ b/backend/app/web/app.js
+@@ -983,7 +983,7 @@ function confirmActions(r) {
+ }
+ const statusCls = (x) => x.status === "waiting" ? "done wait" : x.status === "blocked" || x.status === "error" ? "done blocked" : "done";
+ function cardEl(c) {
+-  const wa = c.meta?.whatsapp ? `<a href="${esc(c.meta.whatsapp)}" target="_blank" rel="noopener">${esc(t("remind"))}</a>`
++  const wa = c.meta?.whatsapp ? `<a href="${esc(c.meta.whatsapp)}" target="_blank" rel="noopener">${esc(t(c.meta.wa_label || "remind"))}</a>`
+     : c.meta?.open ? `<button class="cardlink" data-open="${esc(c.meta.open)}" data-month="${esc(c.meta.month || "")}">${esc(t("open_w"))} ›</button>`
+     : c.meta?.say ? `<button class="cardlink" data-open="say" data-say="${esc(c.meta.say)}">${esc(t("send_now_w"))} ›</button>`
+     : c.meta?.order ? `<button class="cardlink" data-open="purchase">${esc(t("order_more"))} ›</button>`
+diff --git a/backend/tests/test_offscript.py b/backend/tests/test_offscript.py
+index 473bb90..94755de 100644
+--- a/backend/tests/test_offscript.py
++++ b/backend/tests/test_offscript.py
+@@ -6,8 +6,9 @@ figure in Western grouping. The finale's first round gives 20 points to exactly
+ import pytest
+ 
+ from app.nlu import rules
++from app.projects.nlu import parse_site
+ from tests.conftest import business, login, say
+-from tests.test_projects import _builder
++from tests.test_projects import CAT, SITES, _builder
+ 
+ 
+ @pytest.mark.parametrize("text,metric", [
+@@ -119,3 +120,14 @@ def test_sentences_quoted_in_the_finale_guide():
+     assert u.actions[0].party == "Ganesh Sand"
+     p = rules.parse("Karnataka Cement se 200 bori cement kharida 77000", "hi", "builder", {"cement": "UltraTech Cement 50kg"})
+     assert p.actions[0].party == "Karnataka Cement"
++
++
++async def test_a_client_update_ready_for_whatsapp(client):
++    tok = (await login(client, "9999912010"))["access_token"]
++    h = await business(client, tok, "builder", "Update Builders")             # Whitefield Villa belongs to the Patil family
++    r = await say(client, h, "Patil ko Whitefield ka update bhejo")
++    assert r["status"] == "answered", r
++    card = next(c for c in r["cards"] if c["meta"].get("whatsapp"))
++    assert "wa.me" in card["meta"]["whatsapp"] and "45%" in card["subtitle"], card
++    a = parse_site("send Whitefield update to the client", SITES, CAT).actions[0]
++    assert (a.direction, a.status) == ("status", "share")

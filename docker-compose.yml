@@ -1,0 +1,66 @@
+# BOS (Bharat VoiceOS): one command starts everything.
+#
+#   docker compose up --build
+#   then open http://localhost:8080   → "Explore the demo"   (no API keys needed)
+#
+# Postgres and Redis stay inside Docker's own network (no host ports), so nothing clashes with
+# databases already running on your machine. Only the app's port 8080 is opened.
+# Optional keys (Claude, Sarvam, SMS) go in a .env file next to this one; see .env.example.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: bos
+      POSTGRES_PASSWORD: bos
+      POSTGRES_DB: bos
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bos -d bos"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  app:
+    build: ./backend
+    environment:
+      ENV: dev
+      DATABASE_URL: postgresql+asyncpg://bos:bos@db:5432/bos
+      REDIS_URL: redis://redis:6379/0
+      DEMO_MODE: "true"
+      RUN_MIGRATIONS: "1"
+      PORT: "8080"
+      # optional: empty means the feature runs without it (offline understanding, browser voice, practice GST)
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      TWOFACTOR_API_KEY: ${TWOFACTOR_API_KEY:-}
+      JWT_SECRET: ${JWT_SECRET:-local-docker-demo-secret-change-me-32b}
+      GST_PROVIDER: ${GST_PROVIDER:-sandbox}
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    restart: unless-stopped
+
+volumes:
+  pgdata:

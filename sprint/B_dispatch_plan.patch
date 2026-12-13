@@ -1,0 +1,115 @@
+diff --git a/backend/app/agents/nodes.py b/backend/app/agents/nodes.py
+index fff1b5b..2dc51a3 100644
+--- a/backend/app/agents/nodes.py
++++ b/backend/app/agents/nodes.py
+@@ -1049,8 +1049,8 @@ LAST_MONTH = re.compile(r"(?i)\b(?:last|previous|pichle|pichhle|pichla|pichhla)\
+                         r"मागच्या\s*महिन्या|गेल्या\s*महिन्या|গত\s*মাস")
+ 
+ 
+-ONE = {"en": [("Order 1 items", "Order 1 item"), ("1 active sites", "1 active site"), ("about 1 days", "about 1 day")],
+-       "hi": [("1 चीज़ें मंगवानी हैं", "1 चीज़ मंगवानी है"), ("1 साइट चालू हैं", "1 साइट चालू है")]}
++ONE = {"en": [("Order 1 items", "Order 1 item"), ("1 active sites", "1 active site"), ("about 1 days", "about 1 day"), ("send to 1 sites", "send to 1 site")],
++       "hi": [("1 चीज़ें मंगवानी हैं", "1 चीज़ मंगवानी है"), ("1 साइट चालू हैं", "1 साइट चालू है"), ("1 साइटों पर", "1 साइट पर")]}
+ 
+ 
+ def _one(lang: str, text: str) -> str:
+@@ -1100,6 +1100,25 @@ async def analytics_node(state: BOSState, config: RunnableConfig) -> dict:
+                                h["sales"]["value"], "neutral", "chart", {"open": "report", "month": rep["month"]}))
+             details.append(f"monthly report {rep['month']}: {len(rep['insights'])} insights")
+             continue
++        if m == "dispatch_plan":
++            from app.projects.service import overview
++            ov = await overview(session, ctx.business)
++            stops = []
++            for s in ov["projects"]:
++                if s["status"] != "active":
++                    continue
++                need = [ln for ln in s["lines"] if ln["top_up"] and ln["days_left"] is not None and ln["days_left"] < 3]
++                if need:
++                    stops.append(f"{s['name']}: " + ", ".join(f"{_qty_only(ln['top_up'], ln['unit'], lang)} {_say_name(ln['item'])}"
++                                                            for ln in need))
++            if stops:
++                replies.append(("dispatch_plan", {"n": len(stops), "stops": "; ".join(stops)}))
++                cards.append(_card("answer", lang, "site", "Projects Agent", f"{len(stops)} sites", None, "warning", "local_shipping",
++                                   {"open": "ind"}))
++            else:
++                replies.append(("dispatch_none", {}))
++            details.append(f"dispatch plan: {len(stops)} sites")
++            continue
+         if m == "reorder_list":
+             from app.report.purchase import purchase_list
+             pl = await purchase_list(session, ctx.business, lang)
+diff --git a/backend/app/nlu/rules.py b/backend/app/nlu/rules.py
+index 30cc749..2dbbdb7 100644
+--- a/backend/app/nlu/rules.py
++++ b/backend/app/nlu/rules.py
+@@ -75,6 +75,8 @@ HELP_WORDS = {"help", "madad", "मदद", "sahayata", "सहायता", "w
+ ERASE_WORDS = {"delete all", "delete everything", "erase all", "erase everything", "clear all", "reset all", "reset everything",
+                "wipe", "sab delete", "sab mita", "sab hata", "सब मिटा", "सब डिलीट", "sara data"}
+ METRICS = [
++    ("dispatch_plan", ["kal kya bhejna", "kya bhejna hai", "kya bhejna", "dispatch plan", "kal ka dispatch", "what to send",
++                       "what should i send", "कल क्या भेजना", "क्या भेजना है"]),
+     ("reorder_list", ["kya mangwana", "kya mangana", "kya mangwau", "kya mangau", "kya mangwaun", "what should i order", "what to order",
+                       "what should i buy", "what to buy", "purchase list", "order list", "shopping list", "kharidi list",
+                       "मंगवाना", "मँगवाना", "मंगाना", "मंगवाऊं", "ತರಿಸಬೇಕು", "வாங்க வேண்டும்", "తెప్పించాలి", "വാങ്ങണം",
+diff --git a/backend/app/nlu/schema.py b/backend/app/nlu/schema.py
+index 1fb0719..c771c5f 100644
+--- a/backend/app/nlu/schema.py
++++ b/backend/app/nlu/schema.py
+@@ -15,7 +15,7 @@ SITE_DIRECTIONS = ("send", "use", "return", "plan", "progress", "labour", "statu
+ PaymentMode = Literal["cash", "upi", "credit", "bank"]
+ QUERY_METRICS = ["sales_today", "profit_today", "outstanding", "party_balance", "low_stock", "stock_level",
+                  "cash_today", "orders_pending", "production_status", "fleet_status", "top_items", "expenses_today", "expiring",
+-                 "monthly_report", "reorder_list", "help", "erase_all"]
++                 "monthly_report", "reorder_list", "help", "erase_all", "dispatch_plan"]
+ 
+ 
+ class ParsedItem(BaseModel):
+diff --git a/backend/app/projects/replies.py b/backend/app/projects/replies.py
+index 81d3e92..2846595 100644
+--- a/backend/app/projects/replies.py
++++ b/backend/app/projects/replies.py
+@@ -266,6 +266,18 @@ def stage_label(lang: str, stage: str | None) -> str:
+ SAFETY = {'en': {'help': 'I keep your books when you talk. Try: “{ex1}”, or “{ex2}”. Ask “{ex3}” any time. Say “undo” to take back the last entry.', 'nothing_pending': 'Nothing is waiting for a yes. Tell me what happened, like: “{example}”.', 'erase_all': "Your books stay safe: I don't wipe everything at once. To take back the last entry, say “undo”.", 'site_bad_pct': '{pct}% is more than the whole job. What percent is {project} at?'}, 'hi': {'help': 'मैं आपकी बात सुनकर हिसाब रखता हूँ। ऐसे बोलिए: “{ex1}”, या “{ex2}”। कभी भी पूछिए: “{ex3}”। आख़िरी एंट्री वापस लेने के लिए “undo” बोलिए।', 'nothing_pending': 'अभी किसी चीज़ पर हाँ का इंतज़ार नहीं है। बताइए क्या हुआ, जैसे: “{example}”।', 'erase_all': 'आपका हिसाब सुरक्षित है: मैं सब कुछ एक साथ नहीं मिटाता। आख़िरी एंट्री वापस लेने के लिए “undo” बोलिए।', 'site_bad_pct': '{pct}% तो पूरे काम से ज़्यादा है। {project} का काम कितने प्रतिशत हुआ?'}, 'kn': {'help': 'ನೀವು ಮಾತಾಡಿದರೆ ನಾನು ಲೆಕ್ಕ ಇಡುತ್ತೇನೆ. ಹೀಗೆ ಹೇಳಿ: “{ex1}”, ಅಥವಾ “{ex2}”. ಯಾವಾಗ ಬೇಕಾದರೂ ಕೇಳಿ: “{ex3}”. ಕೊನೆಯ ನಮೂದನ್ನು ಹಿಂಪಡೆಯಲು “undo” ಎನ್ನಿ.', 'nothing_pending': 'ಈಗ ಯಾವುದೂ ನಿಮ್ಮ ಒಪ್ಪಿಗೆಗಾಗಿ ಕಾಯುತ್ತಿಲ್ಲ. ಏನಾಯಿತು ಹೇಳಿ, ಉದಾಹರಣೆಗೆ: “{example}”.', 'erase_all': 'ನಿಮ್ಮ ಲೆಕ್ಕ ಸುರಕ್ಷಿತ: ನಾನು ಎಲ್ಲವನ್ನೂ ಒಮ್ಮೆಲೇ ಅಳಿಸುವುದಿಲ್ಲ. ಕೊನೆಯ ನಮೂದನ್ನು ಹಿಂಪಡೆಯಲು “undo” ಎನ್ನಿ.', 'site_bad_pct': '{pct}% ಇಡೀ ಕೆಲಸಕ್ಕಿಂತ ಹೆಚ್ಚು. {project} ಎಷ್ಟು ಶೇಕಡಾ ಮುಗಿದಿದೆ?'}, 'ta': {'help': 'நீங்கள் பேசினால் நான் கணக்கு வைக்கிறேன். இப்படிச் சொல்லுங்கள்: “{ex1}”, அல்லது “{ex2}”. எப்போது வேண்டுமானாலும் கேளுங்கள்: “{ex3}”. கடைசி பதிவைத் திரும்பப் பெற “undo” என்று சொல்லுங்கள்.', 'nothing_pending': 'இப்போது எதுவும் உங்கள் சம்மதத்திற்காகக் காத்திருக்கவில்லை. என்ன நடந்தது என்று சொல்லுங்கள், உதாரணமாக: “{example}”.', 'erase_all': 'உங்கள் கணக்கு பாதுகாப்பாக உள்ளது: நான் எல்லாவற்றையும் ஒரே நேரத்தில் அழிப்பதில்லை. கடைசி பதிவைத் திரும்பப் பெற “undo” என்று சொல்லுங்கள்.', 'site_bad_pct': '{pct}% முழு வேலையை விட அதிகம். {project} எத்தனை சதவீதம் முடிந்தது?'}, 'te': {'help': 'మీరు మాట్లాడితే నేను లెక్కలు రాస్తాను. ఇలా చెప్పండి: “{ex1}”, లేదా “{ex2}”. ఎప్పుడైనా అడగండి: “{ex3}”. చివరి ఎంట్రీని వెనక్కి తీసుకోవడానికి “undo” అనండి.', 'nothing_pending': 'ఇప్పుడు ఏదీ మీ అంగీకారం కోసం ఎదురుచూడటం లేదు. ఏం జరిగిందో చెప్పండి, ఉదాహరణకు: “{example}”.', 'erase_all': 'మీ లెక్కలు సురక్షితం: నేను అన్నీ ఒకేసారి చెరిపేయను. చివరి ఎంట్రీని వెనక్కి తీసుకోవడానికి “undo” అనండి.', 'site_bad_pct': '{pct}% మొత్తం పని కంటే ఎక్కువ. {project} ఎంత శాతం పూర్తయింది?'}, 'ml': {'help': 'നിങ്ങൾ സംസാരിച്ചാൽ ഞാൻ കണക്ക് സൂക്ഷിക്കും. ഇങ്ങനെ പറയൂ: “{ex1}”, അല്ലെങ്കിൽ “{ex2}”. എപ്പോൾ വേണമെങ്കിലും ചോദിക്കൂ: “{ex3}”. അവസാന എൻട്രി തിരിച്ചെടുക്കാൻ “undo” എന്ന് പറയൂ.', 'nothing_pending': 'ഇപ്പോൾ ഒന്നും നിങ്ങളുടെ സമ്മതത്തിനായി കാത്തിരിക്കുന്നില്ല. എന്ത് സംഭവിച്ചു എന്ന് പറയൂ, ഉദാഹരണം: “{example}”.', 'erase_all': 'നിങ്ങളുടെ കണക്ക് സുരക്ഷിതമാണ്: ഞാൻ എല്ലാം ഒറ്റയടിക്ക് മായ്ക്കില്ല. അവസാന എൻട്രി തിരിച്ചെടുക്കാൻ “undo” എന്ന് പറയൂ.', 'site_bad_pct': '{pct}% മുഴുവൻ ജോലിയേക്കാൾ കൂടുതലാണ്. {project} എത്ര ശതമാനം കഴിഞ്ഞു?'}, 'mr': {'help': 'तुम्ही बोललात की मी हिशोब ठेवतो. असे बोला: “{ex1}”, किंवा “{ex2}”. कधीही विचारा: “{ex3}”. शेवटची नोंद मागे घेण्यासाठी “undo” म्हणा.', 'nothing_pending': 'आत्ता कोणतीही गोष्ट तुमच्या होकाराची वाट पाहत नाही. काय झाले ते सांगा, उदा.: “{example}”.', 'erase_all': 'तुमचा हिशोब सुरक्षित आहे: मी सगळे एकदम पुसत नाही. शेवटची नोंद मागे घेण्यासाठी “undo” म्हणा.', 'site_bad_pct': '{pct}% हे संपूर्ण कामापेक्षा जास्त आहे. {project} किती टक्के पूर्ण झाले?'}, 'bn': {'help': 'আপনি কথা বললে আমি হিসাব রাখি। এভাবে বলুন: “{ex1}”, অথবা “{ex2}”। যখন খুশি জিজ্ঞেস করুন: “{ex3}”। শেষ এন্ট্রি ফেরাতে “undo” বলুন।', 'nothing_pending': 'এখন কিছুই আপনার হ্যাঁ-এর অপেক্ষায় নেই। কী হয়েছে বলুন, যেমন: “{example}”।', 'erase_all': 'আপনার হিসাব নিরাপদ: আমি সব একসাথে মুছি না। শেষ এন্ট্রি ফেরাতে “undo” বলুন।', 'site_bad_pct': '{pct}% তো পুরো কাজের চেয়ে বেশি। {project} কত শতাংশ হয়েছে?'}}
+ 
+ 
++DISPATCH = {
++    "en": {"dispatch_plan": "Tomorrow, send to {n} sites. {stops}.", "dispatch_none": "No site runs short in the next three days."},
++    "hi": {"dispatch_plan": "कल {n} साइटों पर भेजना है। {stops}।", "dispatch_none": "अगले तीन दिन किसी साइट पर माल कम नहीं पड़ेगा।"},
++    "kn": {"dispatch_plan": "ನಾಳೆ {n} ಸೈಟ್‌ಗಳಿಗೆ ಕಳುಹಿಸಬೇಕು. {stops}.", "dispatch_none": "ಮುಂದಿನ ಮೂರು ದಿನ ಯಾವ ಸೈಟ್‌ನಲ್ಲೂ ಸಾಮಾನು ಕಡಿಮೆಯಾಗುವುದಿಲ್ಲ."},
++    "ta": {"dispatch_plan": "நாளை {n} சைட்டுகளுக்கு அனுப்ப வேண்டும். {stops}.", "dispatch_none": "அடுத்த மூன்று நாட்களில் எந்த சைட்டிலும் பொருள் குறையாது."},
++    "te": {"dispatch_plan": "రేపు {n} సైట్లకు పంపాలి. {stops}.", "dispatch_none": "వచ్చే మూడు రోజుల్లో ఏ సైట్‌లోనూ సరుకు తగ్గదు."},
++    "ml": {"dispatch_plan": "നാളെ {n} സൈറ്റുകളിലേക്ക് അയക്കണം. {stops}.", "dispatch_none": "അടുത്ത മൂന്ന് ദിവസം ഒരു സൈറ്റിലും സാധനം കുറയില്ല."},
++    "mr": {"dispatch_plan": "उद्या {n} साइट्सवर पाठवायचे आहे. {stops}.", "dispatch_none": "पुढचे तीन दिवस कोणत्याही साइटवर माल कमी पडणार नाही."},
++    "bn": {"dispatch_plan": "কাল {n}টি সাইটে পাঠাতে হবে। {stops}।", "dispatch_none": "আগামী তিন দিন কোনো সাইটে মাল কম পড়বে না।"},
++}
++
++
+ def install() -> None:
+     """Merge these into the main tables, so `t(lang, key)` finds them like any other reply."""
+     from app.i18n import replies as main
+@@ -273,6 +285,8 @@ def install() -> None:
+         main.R.setdefault(lang, {}).update(table)
+     for lang, table in SAFETY.items():
+         main.R.setdefault(lang, {}).update(table)
++    for lang, table in DISPATCH.items():
++        main.R.setdefault(lang, {}).update(table)
+     for lang, table in CARD.items():
+         main.CARD_TITLE.setdefault(lang, {}).update(table)
+     for lang, line in OVERVIEW.items():
+diff --git a/backend/tests/test_offscript.py b/backend/tests/test_offscript.py
+index 473bb90..6274dd0 100644
+--- a/backend/tests/test_offscript.py
++++ b/backend/tests/test_offscript.py
+@@ -119,3 +119,11 @@ def test_sentences_quoted_in_the_finale_guide():
+     assert u.actions[0].party == "Ganesh Sand"
+     p = rules.parse("Karnataka Cement se 200 bori cement kharida 77000", "hi", "builder", {"cement": "UltraTech Cement 50kg"})
+     assert p.actions[0].party == "Karnataka Cement"
++
++
++async def test_tomorrows_dispatch_plan(client):
++    tok = (await login(client, "9999912009"))["access_token"]
++    h = await business(client, tok, "builder", "Dispatch Builders")          # the demo story: Whitefield short of cement
++    r = await say(client, h, "kal kya bhejna hai")
++    assert r["status"] == "answered" and "Whitefield Villa" in r["reply"]["text"], r
++    assert rules.parse("what should I send tomorrow", "en", "builder", {}).actions[0].metric == "dispatch_plan"
