@@ -287,18 +287,22 @@ function showOnboarding(step, opts = {}) {
     $$("[data-biz]", ob).forEach((b) => (b.onclick = () => startGuest(DEMO_TYPE[b.dataset.biz])));
     $("#obBack").onclick = () => (inApp ? showApp() : showOnboarding("lang"));
   } else if (step === "phone") {
+    const demo = !!S.meta?.demo_mode;
     ob.innerHTML = `${brand}${stepLine}<h1>${esc(t("phone_title"))}</h1><p class="lead">${esc(t("phone_hint"))}</p>
       <label class="field"><span class="sr">Mobile</span><div class="phonebox"><div class="cc">+91</div><input id="phoneNum" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="98450 12345" value="${esc(S.phone)}"></div></label>
-      <div class="err" id="err"></div>${S.meta?.sign_in?.code_on_screen ? `<p class="note">${esc(t("otp_test_mode"))}</p>` : ""}<div class="spacer"></div>
+      <div class="err" id="err"></div>${S.meta?.sign_in?.code_on_screen ? `<p class="note">${esc(t("otp_test_mode"))}</p>` : ""}
+      ${demo ? `<button type="button" class="codebox" id="demoFill"><span>${esc(t("demo_hint"))}</span><b style="font-size:20px;letter-spacing:.08em">99999 00001</b><small>${esc(t("otp_tap_fill"))}</small></button>` : ""}
+      <div class="spacer"></div>
       <button class="btn lime wide" id="obNext">${esc(t("send_code"))}</button>${back("start", t("back"))}`;
     const inp = $("#phoneNum"); inp.focus();
     const go_ = async () => {
       S.phone = inp.value.replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "").slice(-10);
-      if (!validPhone(S.phone) && !(S.meta?.demo_mode && /^99999\d{5}$/.test(S.phone))) { $("#err").textContent = t("phone_invalid"); return; }
+      if (!validPhone(S.phone) && !(demo && /^99999\d{5}$/.test(S.phone))) { $("#err").textContent = t("phone_invalid"); return; }
       const b = $("#obNext"); b.disabled = true; b.innerHTML = `<span class="spinner"></span>`;
       try { const r = await api("/v1/auth/otp/request", { body: { phone: S.phone }, noBiz: true }); S.ob.otp = r; showOnboarding("otp"); }
       catch (e) { $("#err").textContent = e.message; b.disabled = false; b.textContent = t("send_code"); }
     };
+    if ($("#demoFill")) $("#demoFill").onclick = () => { inp.value = "99999 00001"; go_(); };
     $("#obNext").onclick = go_; inp.onkeydown = (e) => e.key === "Enter" && go_();
     $("#obBack").onclick = () => showOnboarding("start");
   } else if (step === "otp") {
@@ -317,6 +321,9 @@ function showOnboarding(step, opts = {}) {
         const res = await api("/v1/auth/otp/verify", { body: { phone: S.phone, otp, language: S.lang }, noBiz: true });
         const box = $(".otp", ob); boxes.forEach((b, j) => b.style.setProperty("--j", j)); box.classList.add("good"); await wait(520);
         signedIn(res);
+        if (!S.businesses.length && S.ob.path === "signin" && S.meta?.demo_mode && /^999990000[1-3]$/.test(S.phone)) {
+          try { await api("/v1/demo/bootstrap", { body: {}, noBiz: true }); const me = await api("/v1/me", { noBiz: true }); S.businesses = me.businesses || []; } catch {}
+        }
         if (S.businesses.length) { S.bizId = S.businesses[0].id; showApp(); } else showOnboarding("setup", { path: "new" });
       } catch (e) {
         $("#err").textContent = e.message; const box = $(".otp", ob); box.classList.remove("bad"); void box.offsetWidth; box.classList.add("bad");
