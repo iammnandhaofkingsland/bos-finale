@@ -1039,7 +1039,7 @@ async function itemAction(fn, done) {
    already talking. So BOS can simply keep listening. Everything it hears is sorted as it arrives —
    sales, udhaar, payments and faults are written down; talk with the family is left alone and shown
    so the shopkeeper can see exactly what was ignored. */
-const AO = { on: false, rec: null, feed: [], logged: 0, ignored: 0, started: 0, queue: [], busy: false, timer: null, restarts: 0, interim: "" };
+const AO = { on: false, rec: null, feed: [], logged: 0, ignored: 0, started: 0, queue: [], busy: false, timer: null, restartTimer: null, restarts: 0, interim: "" };
 const AO_START = ["listen always", "always listen", "keep listening", "listen continuously", "hamesha suno", "hamesha sunte raho",
   "sunte raho", "हमेशा सुनो", "सुनते रहो", "ಯಾವಾಗಲೂ ಕೇಳು", "எப்போதும் கேள்", "ఎప్పుడూ విను", "എപ്പോഴും കേൾക്കൂ", "नेहमी ऐक", "সবসময় শোনো"];
 const AO_STOP = ["stop listening", "stop always", "band karo", "sunna band", "बंद करो", "सुनना बंद", "ಕೇಳುವುದು ನಿಲ್ಲಿಸು", "கேட்பதை நிறுத்து",
@@ -1055,11 +1055,14 @@ const AO_EXAMPLES = {
 function aoStart() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { toast(t("no_mic_browser") || "This browser cannot listen continuously."); return; }
-  try { LS?.rec?.abort(); } catch { /* a press-to-talk session, if one is open */ }
+  const hadLS = !!(LS && !LS.done);
+  if (hadLS) { LS.done = true; clearInterval(LS.tick); try { LS.rec?.abort(); } catch {} LS = null; stopMeter(); $("#listen")?.classList.remove("on"); }
   stopSpeaking();
+  clearTimeout(AO.restartTimer);
   AO.on = true; AO.feed = []; AO.logged = 0; AO.ignored = 0; AO.started = Date.now(); AO.restarts = 0; AO.interim = "";
   if (S.tab !== "talk") go("talk"); else aoRender();
-  aoListen();
+  if (hadLS) AO.restartTimer = setTimeout(() => { if (AO.on) aoListen(); }, 180);
+  else aoListen();
   clearInterval(AO.timer); AO.timer = setInterval(aoRender, 1000);
 }
 function aoListen() {
@@ -1079,8 +1082,8 @@ function aoListen() {
     AO.interim = interim.trim();
     aoRender();
   };
-  r.onerror = (e) => { if (e.error === "not-allowed" || e.error === "service-not-allowed") { toast(t("mic_blocked") || "Microphone blocked"); aoStop(); } };
-  r.onend = () => { if (AO.on && AO.rec === r && AO.restarts < 500) { AO.restarts++; setTimeout(() => { if (AO.on) aoListen(); }, 250); } };
+  r.onerror = (e) => { if (["not-allowed", "service-not-allowed", "audio-capture"].includes(e.error)) { toast(t("mic_blocked") || "Microphone blocked"); aoStop(true); } };
+  r.onend = () => { if (AO.on && AO.rec === r && AO.restarts < 500) { AO.restarts++; AO.restartTimer = setTimeout(() => { if (AO.on) aoListen(); }, 250); } };
   try { r.start(); } catch { /* one is already running */ }
 }
 /* the engine offers several wordings; the one that uses this shop's own names is usually the right one */
@@ -1121,10 +1124,10 @@ async function aoFlush() {
   AO.busy = false; aoRender();
   if (AO.queue.length) aoFlushSoon();
 }
-function aoStop() {
-  AO.on = false; clearInterval(AO.timer); clearTimeout(AO.flush);
+function aoStop(abort = false) {
+  AO.on = false; clearInterval(AO.timer); clearTimeout(AO.flush); clearTimeout(AO.restartTimer);
   const r = AO.rec; AO.rec = null;
-  try { r?.stop(); } catch { /* already stopped */ }
+  try { abort ? r?.abort() : r?.stop(); } catch { /* already stopped */ }
   AO.interim = ""; aoRender();
 }
 const aoMinutes = () => Math.max(1, Math.round((Date.now() - AO.started) / 60000));
@@ -1493,7 +1496,7 @@ function openRecorder(e, opts = {}) {
   ov.classList.remove("closing", "thinking", "counting"); ov.style.setProperty("--cd", 0); void ov.offsetWidth; ov.classList.add("on");
   recT0 = Date.now(); $("#recTime").textContent = "0:00"; clearInterval(recTimer);
   recTimer = setInterval(() => { const sec = Math.floor((Date.now() - recT0) / 1000); $("#recTime").textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }, 250);
-  startMeter();
+  startMeter(opts.capture !== false);
 }
 async function closeRecorder(text, then) {
   const ov = $("#listen"); clearInterval(recTimer); stopMeter();
@@ -1509,11 +1512,12 @@ function showHeard(final, interim = "") {
   h.innerHTML = words.map((w, i) => `<span class="w${i < heardCount ? " still" : ""}${i >= nFinal ? " interim" : ""}">${esc(w)} </span>`).join("");
   heardCount = words.length; h.scrollTop = h.scrollHeight;
 }
-async function startMeter() {
+async function startMeter(capture = true) {
   stopMeter();
   const m = (meter = { bump: 0, raf: 0, synth: true, floor: .05 });
   try {
-    if (navigator.mediaDevices?.getUserMedia && !window.BOSNative) {   // in the phone app the native recogniser owns the mic
+    // in the phone app or Android Chrome, the system speech recogniser owns the mic exclusively
+    if (capture && navigator.mediaDevices?.getUserMedia && !window.BOSNative) {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       if (meter !== m) { stream.getTracks().forEach((x) => x.stop()); return; }
       const ctx = new (window.AudioContext || window.webkitAudioContext)(), an = ctx.createAnalyser();
@@ -1577,10 +1581,12 @@ function startListening(e, opts = {}) {
     clearInterval(LS.tick); LS = null; closeRecorder(null);
   }
   stopSpeaking();
+  const wasAO = !!(AO.on || AO.rec);
+  if (wasAO) aoStop(true);
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return serverRecord(e, opts);
-  openRecorder(e, opts);
-  const android = /Android/i.test(navigator.userAgent);      // Android repeats words in continuous mode: listen phrase by phrase there
+  const android = /Android/i.test(navigator.userAgent);      // Android repeats words in continuous mode and Google STT needs exclusive mic
+  openRecorder(e, { ...opts, capture: !android });
   const L = (LS = { committed: "", session: "", interim: "", started: Date.now(), lastHeard: Date.now(), heardAny: false, done: false, rec: null, restarts: 0, fatal: null });
   /* Some recognisers (Android, several Indian-language engines) re-say the whole sentence instead of adding to it.
      Joining blindly would book "sold 2 kg sugar sold 2 kg sugar for 100", so a part that repeats what we already
@@ -1642,7 +1648,8 @@ function startListening(e, opts = {}) {
   L.tick = pauseTicker(L, finish, all);
   $("#listenOrb").onclick = $("#recDone").onclick = () => finish(true);
   $("#recCancel").onclick = () => { L.done = true; clearInterval(L.tick); try { L.rec?.abort(); } catch {} LS = null; closeRecorder(null); };
-  begin();
+  if (wasAO && android) setTimeout(() => { if (!L.done) begin(); }, 180);
+  else begin();
 }
 /* no speech recognition in this browser (Firefox): record, stop on the same pause, let the server transcribe */
 let mrec = null;
